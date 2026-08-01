@@ -1,0 +1,77 @@
+# QHTA PMPro Invoice Extensions
+
+Small WordPress plugin for qhta.com.au that fills gaps in **Paid Memberships
+Pro** invoicing. Currently one job: a **Regenerate Invoice** action on the PMPro
+Orders screen, for when an order's PDF is missing, stale, or was generated
+before the invoice template / billing details were fixed.
+
+Out of the box there is no way to re-issue a PDF for an existing order — the
+PDF is produced once, when the order is created. This adds that button.
+
+## Requirements
+
+- WordPress with **Paid Memberships Pro** active (supplies `MemberOrder` and
+  the Orders admin screen).
+- **PMPro PDF Invoices** (Yoohoo Plugins) active — it does the actual PDF
+  rendering. Without it the action reports an error rather than doing anything.
+- Admin only: every entry point is gated on `manage_options`.
+
+## Install
+
+Single-file plugin — copy `regenerate_invoice.php` into `wp-content/plugins/`
+(or a subfolder of it) and activate **QHTA Regenerate Invoice** from the Plugins
+screen.
+
+## Using it
+
+**Memberships → Orders** → hover an order row → **Regenerate Invoice**.
+
+There is no confirmation step: the link deletes the existing PDF and rebuilds it
+immediately, then returns you to the Orders list with a success or failure
+notice naming the order code.
+
+## How it works
+
+1. `pmpro_orders_user_row_actions` adds the row action, with a per-order nonce.
+2. The link hits `admin-post.php`, where the handler re-checks capability and
+   nonce, then loads the order as a `MemberOrder`.
+3. `qhta_delete_invoice_pdf()` removes the existing file. It asks the PDF
+   Invoices plugin where the file lives
+   (`pmpropdf_get_invoice_directory_or_url()` +
+   `pmpropdf_generate_invoice_name()`) and only falls back to guessing
+   `uploads/pmpro-invoices/<order code>.pdf` if those helpers are absent.
+4. Regeneration calls `pmpropdf_generate_pdf( $order )`.
+5. Redirect back to the Orders list; `admin_notices` renders the outcome from
+   the `regenerate` query arg.
+
+The delete-then-generate order is deliberate: the plugin assumes PDF Invoices
+skips an invoice that is already on disk, so calling generate on its own would
+be a no-op. (Assumption inherited from the code, not re-verified against the
+upstream plugin.)
+
+## Known rough edges
+
+These are worth knowing before relying on it:
+
+- **It leans on another plugin's internals.** `pmpropdf_*` are not a documented
+  API. A rename upstream breaks regeneration; the `function_exists()` guards
+  turn that into a visible error notice rather than a fatal, which is the most
+  they can do.
+- **The fallback path is a guess.** If the PDF plugin's helpers are missing
+  *and* invoices are not under `uploads/pmpro-invoices/`, the old file survives
+  and regeneration may quietly do nothing.
+- **The secondary fallback has side effects.** If only
+  `pmpropdf_attach_pdf_email()` exists, the handler fires the
+  `pmpro_added_order` action — which other plugins may treat as a genuinely new
+  order (customer emails, integrations). Prefer fixing the primary path over
+  relying on this branch.
+- **Success is not verified.** The notice says "regenerated" once the generate
+  function has been called; it does not check that a file actually landed on
+  disk.
+
+## Scope
+
+Named plural because it is meant to collect PMPro *invoice* fixes for
+qhta.com.au — anything about how invoices are produced, re-issued or delivered
+belongs here. WooCommerce behaviour goes to `qhta-commerce`; presentation goes
+to `qhta-theme-extras`.
