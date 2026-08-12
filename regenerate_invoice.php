@@ -2,7 +2,7 @@
 /**
  * Plugin Name: QHTA Regenerate Invoice
  * Description: Adds a "Regenerate Invoice" action to PMPro Orders list, deleting the existing PDF and regenerating a fresh one.
- * Version: 1.0.0
+ * Version: 1.1.0
  * Author: QHTA
  */
 
@@ -110,3 +110,125 @@ add_action( 'admin_notices', function() {
         echo '</p></div>';
     }
 } );
+/* -------------------------------------------------------------------------
+ * Healthcheck canaries.
+ *
+ * Registered on qhta-healthcheck's `qhta_healthcheck_checks` filter, under the
+ * canonical slug rather than an installed one — this is a single-file plugin
+ * whose folder has varied, so the canonical name is the only reliable key.
+ *
+ * This plugin is the most exposed of the eight, and its own README says so: it
+ * calls undocumented pmpropdf_* functions belonging to a third-party plugin, and
+ * its function_exists() guards turn an upstream rename into an admin notice
+ * nobody sees until they actually try to reissue an invoice. These canaries move
+ * that discovery forward.
+ * ---------------------------------------------------------------------- */
+
+/**
+ * Register this plugin's canaries.
+ *
+ * @param array $checks Slug => list of check specs.
+ * @return array
+ */
+function qhta_regenerate_invoice_healthcheck_checks( $checks ) {
+	$slug = 'qhta-pmpro-invoice-extensions';
+
+	$checks[ $slug ] = array_merge(
+		isset( $checks[ $slug ] ) ? (array) $checks[ $slug ] : array(),
+		array(
+			array(
+				'id'       => 'memberorder-class',
+				'label'    => __( 'PMPro MemberOrder', 'qhta-pmpro-invoice-extensions' ),
+				'why'      => __( 'The order object every regeneration loads. Without PMPro the row action has nothing to act on.', 'qhta-pmpro-invoice-extensions' ),
+				'severity' => 'critical',
+				'test'     => function () {
+					return qhta_healthcheck_assert_classes( 'MemberOrder' );
+				},
+			),
+			array(
+				'id'       => 'orders-row-action',
+				'label'    => __( 'pmpro_orders_user_row_actions', 'qhta-pmpro-invoice-extensions' ),
+				'why'      => __( 'The hook the Regenerate Invoice link hangs from. PMPro renaming it removes the link from the Orders screen with no error — the feature simply is not there any more.', 'qhta-pmpro-invoice-extensions' ),
+				'severity' => 'critical',
+				'test'     => function () {
+					return qhta_healthcheck_assert_hooked( 'pmpro_orders_user_row_actions' );
+				},
+			),
+			array(
+				'id'       => 'pmpropdf-functions',
+				'label'    => __( 'PMPro PDF Invoices internals', 'qhta-pmpro-invoice-extensions' ),
+				'why'      => __( 'pmpropdf_generate_pdf(), pmpropdf_get_invoice_directory_or_url() and pmpropdf_generate_invoice_name() are another plugin\'s internals, not an API. A rename upstream breaks regeneration; the function_exists() guards downgrade that to a notice nobody sees until they try to reissue an invoice. This is the canary that finds it first.', 'qhta-pmpro-invoice-extensions' ),
+				'severity' => 'critical',
+				'test'     => function () {
+					return qhta_healthcheck_assert_functions(
+						array( 'pmpropdf_generate_pdf', 'pmpropdf_get_invoice_directory_or_url', 'pmpropdf_generate_invoice_name' )
+					);
+				},
+			),
+			array(
+				'id'       => 'regenerate-handler',
+				'label'    => __( 'Regenerate handler registered', 'qhta-pmpro-invoice-extensions' ),
+				'why'      => __( 'admin_post_qhta_regenerate_invoice is where the link lands. Missing, the link 400s.', 'qhta-pmpro-invoice-extensions' ),
+				'severity' => 'critical',
+				'test'     => function () {
+					return qhta_healthcheck_assert_hooked( 'admin_post_qhta_regenerate_invoice' );
+				},
+			),
+			array(
+				'id'       => 'pmpro-invoice-template',
+				'label'    => __( 'PMPro invoice template override', 'qhta-pmpro-invoice-extensions' ),
+				'why'      => __( 'Template edits live at uploads/pmpro-pdf-invoices/invoice.html so they survive plugin updates. If the override goes missing, regenerated invoices silently revert to the stock template with the billing tags that were wrong in the first place.', 'qhta-pmpro-invoice-extensions' ),
+				'severity' => 'warning',
+				'test'     => function () {
+					$uploads = wp_upload_dir();
+
+					return qhta_healthcheck_assert_file(
+						trailingslashit( $uploads['basedir'] ) . 'pmpro-pdf-invoices/invoice.html',
+						__( 'PMPro invoice template override', 'qhta-pmpro-invoice-extensions' )
+					);
+				},
+			),
+			array(
+				'id'       => 'pmpro-invoice-dir',
+				'label'    => __( 'PMPro invoice output directory', 'qhta-pmpro-invoice-extensions' ),
+				'why'      => __( 'Where the PDF plugin writes. The fallback delete path in this plugin guesses uploads/pmpro-invoices/ — if the real directory is elsewhere and the helper functions are missing, the old file survives and "regenerate" quietly does nothing.', 'qhta-pmpro-invoice-extensions' ),
+				'severity' => 'warning',
+				'test'     => function () {
+					if ( function_exists( 'pmpropdf_get_invoice_directory_or_url' ) ) {
+						$dir = (string) pmpropdf_get_invoice_directory_or_url( 'path' );
+
+						if ( $dir && is_dir( $dir ) ) {
+							return qhta_healthcheck_pass( qhta_healthcheck_relative_path( $dir ) );
+						}
+
+						return qhta_healthcheck_fail(
+							sprintf(
+								/* translators: %s: path. */
+								__( 'PDF Invoices reports its directory as %s, which does not exist.', 'qhta-pmpro-invoice-extensions' ),
+								$dir ? qhta_healthcheck_relative_path( $dir ) : __( '(empty)', 'qhta-pmpro-invoice-extensions' )
+							)
+						);
+					}
+
+					$uploads  = wp_upload_dir();
+					$fallback = trailingslashit( $uploads['basedir'] ) . 'pmpro-invoices/';
+
+					if ( is_dir( $fallback ) ) {
+						return qhta_healthcheck_pass(
+							sprintf(
+								/* translators: %s: path. */
+								__( 'Helper missing; the guessed fallback %s does exist.', 'qhta-pmpro-invoice-extensions' ),
+								qhta_healthcheck_relative_path( $fallback )
+							)
+						);
+					}
+
+					return qhta_healthcheck_fail( __( 'Neither the PDF Invoices helper nor the guessed fallback directory is available — regeneration cannot delete the old file.', 'qhta-pmpro-invoice-extensions' ) );
+				},
+			),
+		)
+	);
+
+	return $checks;
+}
+add_filter( 'qhta_healthcheck_checks', 'qhta_regenerate_invoice_healthcheck_checks' );
