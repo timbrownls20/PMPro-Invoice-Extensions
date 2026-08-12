@@ -1,12 +1,58 @@
 <?php
 /**
- * Plugin Name: QHTA Regenerate Invoice
- * Description: Adds a "Regenerate Invoice" action to PMPro Orders list, deleting the existing PDF and regenerating a fresh one.
- * Version: 1.1.0
- * Author: QHTA
+ * Plugin Name: QHTA PMPro Invoice Extensions
+ * Description: Fills gaps in Paid Memberships Pro invoicing for qhta.com.au. Currently one job: a "Regenerate Invoice" action on the PMPro Orders screen, for when an order's PDF is missing, stale, or was generated before the invoice template was fixed.
+ * Version:     1.2.0
+ * Author:      QHTA
+ * License:     GPL-2.0-or-later
+ *
+ * Named plural on purpose: it collects PMPro *invoice* fixes, and Regenerate
+ * Invoice is simply the first. WooCommerce invoices live in qhta-woo-invoice —
+ * different order object, different subsystem, deliberately not merged.
+ *
+ * Packaging note. Until 1.2.0 this shipped as a bare regenerate_invoice.php
+ * dropped straight into wp-content/plugins/. That works, but it is the only QHTA
+ * plugin that could not be updated by uploading a zip: WordPress identifies a
+ * plugin by its path, so a foldered archive installs as a SECOND plugin instead
+ * of updating the first. 1.2.0 moves to the same folder/file shape as the other
+ * seven so it updates the same way.
+ *
+ * Migrating is a one-time move — deactivate the bare copy, install this, delete
+ * the old file. The guards below mean getting that order wrong is untidy rather
+ * than fatal.
  */
 
 if ( ! defined( 'ABSPATH' ) ) exit;
+
+/*
+ * Survive being installed twice.
+ *
+ * Where this plugin lives has varied — a loose regenerate_invoice.php in
+ * wp-content/plugins/ before 1.2.0, a proper folder from 1.2.0 on. WordPress
+ * identifies a plugin by its path, so those are two different plugins as far as
+ * it is concerned: installing the new one does not replace the old one, and
+ * during the migration both files exist. Activate the new copy before deleting
+ * the old and both load at once.
+ *
+ * Without the guards below that is a hard fatal — "Cannot redeclare
+ * qhta_delete_invoice_pdf()" — and a white screen, because PHP binds
+ * unconditional top-level function declarations at COMPILE time, before any
+ * line of this file runs. A plain early return cannot prevent it; the
+ * declarations themselves have to be conditional, which is why the two
+ * functions below are wrapped in function_exists() rather than guarded once up
+ * here.
+ *
+ * With both guards a duplicate copy is inert: it declares nothing, hooks
+ * nothing, and does nothing. The Plugins screen still shows two entries, which
+ * is the honest signal that one of them wants deleting — but nothing breaks in
+ * the meantime, and the admin-post handler and Orders row action are registered
+ * exactly once.
+ */
+if ( defined( 'QHTA_PMPRO_INVOICE_EXT_VERSION' ) ) {
+	return;
+}
+
+define( 'QHTA_PMPRO_INVOICE_EXT_VERSION', '1.2.0' );
 
 /**
  * Add "Regenerate Invoice" row action to the PMPro Orders list table.
@@ -71,7 +117,12 @@ add_action( 'admin_post_qhta_regenerate_invoice', function() {
 
 /**
  * Delete the existing PDF file for an order.
+ *
+ * Conditionally declared — see the duplicate-install note at the top of this
+ * file. Unconditional top-level functions bind at compile time, so this wrapper
+ * is what turns a second copy from a fatal into a no-op.
  */
+if ( ! function_exists( 'qhta_delete_invoice_pdf' ) ) :
 function qhta_delete_invoice_pdf( $order ) {
 
     // Try the standard Yoohoo PDF Invoices path helpers first
@@ -89,6 +140,7 @@ function qhta_delete_invoice_pdf( $order ) {
         wp_delete_file( $filepath );
     }
 }
+endif;
 
 /**
  * Show admin notice after regeneration.
@@ -130,6 +182,7 @@ add_action( 'admin_notices', function() {
  * @param array $checks Slug => list of check specs.
  * @return array
  */
+if ( ! function_exists( 'qhta_regenerate_invoice_healthcheck_checks' ) ) :
 function qhta_regenerate_invoice_healthcheck_checks( $checks ) {
 	$slug = 'qhta-pmpro-invoice-extensions';
 
@@ -231,4 +284,5 @@ function qhta_regenerate_invoice_healthcheck_checks( $checks ) {
 
 	return $checks;
 }
+endif;
 add_filter( 'qhta_healthcheck_checks', 'qhta_regenerate_invoice_healthcheck_checks' );

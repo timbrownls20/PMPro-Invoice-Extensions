@@ -18,9 +18,30 @@ PDF is produced once, when the order is created. This adds that button.
 
 ## Install
 
-Single-file plugin — copy `regenerate_invoice.php` into `wp-content/plugins/`
-(or a subfolder of it) and activate **QHTA Regenerate Invoice** from the Plugins
-screen.
+Build the zip and upload it — the same as every other QHTA plugin:
+
+```bash
+./scripts/build-zip.sh
+```
+
+Then wp-admin → Plugins → Add New → Upload Plugin → activate
+**QHTA PMPro Invoice Extensions**.
+
+### Migrating from the old bare-file install (one time, before 1.2.0)
+
+Until 1.2.0 this shipped as a loose `regenerate_invoice.php` dropped straight
+into `wp-content/plugins/`. WordPress identifies a plugin by its path, so the
+foldered zip does not update that file — it installs alongside it. Order matters:
+
+1. Deactivate **QHTA Regenerate Invoice** (the bare one)
+2. Upload the zip and activate **QHTA PMPro Invoice Extensions**
+3. Delete `wp-content/plugins/regenerate_invoice.php`
+4. Tools → QHTA Health → the plugin appears once, with 6 canaries
+
+Getting 1 and 2 the wrong way round is untidy, not fatal: the file bails if a
+copy is already loaded, and both function declarations are wrapped in
+`function_exists()`, so a second copy declares nothing and hooks nothing. Until
+step 3 the health board names the old one as a leftover to delete.
 
 ## Using it
 
