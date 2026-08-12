@@ -78,17 +78,20 @@ These are worth knowing before relying on it:
   API. A rename upstream breaks regeneration; the `function_exists()` guards
   turn that into a visible error notice rather than a fatal, which is the most
   they can do.
-- **The fallback path is a guess.** If the PDF plugin's helpers are missing
-  *and* invoices are not under `uploads/pmpro-invoices/`, the old file survives
-  and regeneration may quietly do nothing.
+- ~~**The fallback path is a guess.**~~ **Confirmed and fixed in 1.2.1.** The
+  helper returns a *URL* on this site, not a path, so the old file was never
+  deleted and regeneration was a silent no-op. The directory is now resolved by
+  `qhta_pmpro_invoice_dir()`, which validates the helper's answer and falls back
+  to `uploads/pmpro-invoices/` — the directory the URL itself names.
 - **The secondary fallback has side effects.** If only
   `pmpropdf_attach_pdf_email()` exists, the handler fires the
   `pmpro_added_order` action — which other plugins may treat as a genuinely new
   order (customer emails, integrations). Prefer fixing the primary path over
   relying on this branch.
-- **Success is not verified.** The notice says "regenerated" once the generate
-  function has been called; it does not check that a file actually landed on
-  disk.
+- **Success is partly verified (1.2.1).** The notice now distinguishes "the old
+  PDF was deleted and regeneration ran" from "no previous PDF was found", which
+  is the case that means regeneration did nothing. It still does not confirm a
+  new file landed on disk.
 
 ## Scope
 

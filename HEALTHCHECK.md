@@ -17,7 +17,7 @@ A new dependency with no canary is the silent-failure risk qhta-healthcheck exis
 - The assertion helpers (`qhta_healthcheck_assert_*`) belong to qhta-healthcheck and are only ever
   called from inside its runner, which wraps every check in a try/catch. An older qhta-healthcheck
   missing one shows up as a failed check, never a fatal.
-- Until this plugin is deployed at **1.2.0** or later, qhta-healthcheck reports it amber —
+- Until this plugin is deployed at **1.2.2** or later, qhta-healthcheck reports it amber —
   *"no canaries defined"*. That is expected during the rollout, not a bug: each plugin joins on its
   own next deploy, no coordinated release needed.
 
@@ -29,7 +29,7 @@ A new dependency with no canary is the silent-failure risk qhta-healthcheck exis
 | `pmpro_orders_user_row_actions` | critical | the Regenerate Invoice link's hook |
 | **PMPro PDF Invoices internals** | critical | `pmpropdf_generate_pdf`, `pmpropdf_get_invoice_directory_or_url`, `pmpropdf_generate_invoice_name` |
 | Regenerate handler registered | critical | `admin_post_qhta_regenerate_invoice` |
-| PMPro invoice template override | warning | `uploads/pmpro-pdf-invoices/invoice.html` |
+| PMPro invoice template override | warning | any `.html` override under `uploads/` — actual: `pmpro-invoice-templates/order.html` |
 | PMPro invoice output directory | warning | the real directory, or the guessed fallback |
 
 **This is the most exposed of the eight plugins**, and this repo's README already says so: it calls

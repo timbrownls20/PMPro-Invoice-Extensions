@@ -2,7 +2,7 @@
 /**
  * Plugin Name: QHTA PMPro Invoice Extensions
  * Description: Fills gaps in Paid Memberships Pro invoicing for qhta.com.au. Currently one job: a "Regenerate Invoice" action on the PMPro Orders screen, for when an order's PDF is missing, stale, or was generated before the invoice template was fixed.
- * Version:     1.2.0
+ * Version:     1.2.2
  * Author:      QHTA
  * License:     GPL-2.0-or-later
  *
@@ -52,7 +52,7 @@ if ( defined( 'QHTA_PMPRO_INVOICE_EXT_VERSION' ) ) {
 	return;
 }
 
-define( 'QHTA_PMPRO_INVOICE_EXT_VERSION', '1.2.0' );
+define( 'QHTA_PMPRO_INVOICE_EXT_VERSION', '1.2.2' );
 
 /**
  * Add "Regenerate Invoice" row action to the PMPro Orders list table.
@@ -95,17 +95,19 @@ add_action( 'admin_post_qhta_regenerate_invoice', function() {
         wp_die( 'Order not found.' );
     }
 
-    // Delete existing PDF if it exists
-    qhta_delete_invoice_pdf( $order );
+    // Delete existing PDF if it exists. Whether one was found matters: PDF
+    // Invoices skips an invoice that is already on disk, so a failed delete
+    // means the "regenerate" below is a no-op.
+    $deleted = qhta_delete_invoice_pdf( $order );
 
     // Trigger regeneration using the PDF Invoices plugin function
     if ( function_exists( 'pmpropdf_generate_pdf' ) ) {
         pmpropdf_generate_pdf( $order );
-        $message = 'regenerated';
+        $message = $deleted ? 'regenerated' : 'regenerated_nodelete';
     } elseif ( function_exists( 'pmpropdf_attach_pdf_email' ) ) {
         // Fallback: some versions use a different entry point
         do_action( 'pmpro_added_order', $order );
-        $message = 'regenerated';
+        $message = $deleted ? 'regenerated' : 'regenerated_nodelete';
     } else {
         $message = 'no_function';
     }
@@ -116,29 +118,107 @@ add_action( 'admin_post_qhta_regenerate_invoice', function() {
 } );
 
 /**
+ * Absolute path to the directory PMPro PDF Invoices actually writes into.
+ *
+ * There is a trap here, and it was live on qhta.com.au until the healthcheck
+ * canary found it: `pmpropdf_get_invoice_directory_or_url( 'path' )` does not
+ * reliably return a path. On this site it returns a **URL** —
+ * `https://qhta.com.au/?pmpro_restricted_file_dir=pmpro-invoices&pmpro_restricted_file`
+ * — because PMPro serves these files through its restricted-file handler rather
+ * than exposing the directory.
+ *
+ * The old code pasted that straight into a filepath, so `file_exists()` was
+ * always false, the previous PDF was never deleted, and — because PDF Invoices
+ * skips an invoice that is already on disk — "Regenerate Invoice" reported
+ * success while doing nothing at all. Exactly the silent failure this plugin's
+ * own README warned was possible.
+ *
+ * So the helper's answer is now *validated* rather than trusted, and the same
+ * resolver is used by both the delete path and the healthcheck canary — they
+ * cannot disagree about where invoices live.
+ *
+ * Note the directory name is still readable from that URL: the
+ * `pmpro_restricted_file_dir=pmpro-invoices` parameter names it, and it matches
+ * the fallback this plugin has always guessed. The guess was right; the helper
+ * was the problem.
+ *
+ * @return string Directory with a trailing slash, or '' when none is found.
+ */
+if ( ! function_exists( 'qhta_pmpro_invoice_dir' ) ) :
+function qhta_pmpro_invoice_dir() {
+    $candidates = array();
+
+    if ( function_exists( 'pmpropdf_get_invoice_directory_or_url' ) ) {
+        $reported = (string) pmpropdf_get_invoice_directory_or_url( 'path' );
+
+        // Only usable if it is a filesystem path. A URL is not one, and neither
+        // is an empty string.
+        if ( '' !== $reported && false === strpos( $reported, '://' ) ) {
+            $candidates[] = $reported;
+        }
+    }
+
+    $uploads = wp_upload_dir();
+
+    if ( ! empty( $uploads['basedir'] ) ) {
+        $candidates[] = trailingslashit( $uploads['basedir'] ) . 'pmpro-invoices';
+    }
+
+    /**
+     * Filters where PMPro invoice PDFs are looked for.
+     *
+     * @param string[] $candidates Absolute directory paths, most trusted first.
+     */
+    $candidates = (array) apply_filters( 'qhta_pmpro_invoice_dir_candidates', $candidates );
+
+    foreach ( $candidates as $dir ) {
+        if ( $dir && is_dir( $dir ) ) {
+            return trailingslashit( $dir );
+        }
+    }
+
+    return '';
+}
+endif;
+
+/**
  * Delete the existing PDF file for an order.
+ *
+ * Returns whether a file was actually removed, so the notice can say what
+ * happened instead of asserting success. "Regenerated" when nothing was deleted
+ * and nothing was rebuilt is the failure mode that hid the bug above for months.
  *
  * Conditionally declared — see the duplicate-install note at the top of this
  * file. Unconditional top-level functions bind at compile time, so this wrapper
  * is what turns a second copy from a fatal into a no-op.
+ *
+ * @param object $order MemberOrder.
+ * @return bool True when a previous PDF was found and deleted.
  */
 if ( ! function_exists( 'qhta_delete_invoice_pdf' ) ) :
 function qhta_delete_invoice_pdf( $order ) {
 
-    // Try the standard Yoohoo PDF Invoices path helpers first
-    if ( function_exists( 'pmpropdf_get_invoice_directory_or_url' ) && function_exists( 'pmpropdf_generate_invoice_name' ) ) {
-        $dir      = pmpropdf_get_invoice_directory_or_url( 'path' );
-        $filename = pmpropdf_generate_invoice_name( $order->code );
-        $filepath = trailingslashit( $dir ) . $filename;
-    } else {
-        // Fallback: construct path manually
-        $upload_dir = wp_upload_dir();
-        $filepath   = trailingslashit( $upload_dir['basedir'] ) . 'pmpro-invoices/' . $order->code . '.pdf';
+    $dir = qhta_pmpro_invoice_dir();
+
+    if ( '' === $dir ) {
+        return false;
     }
+
+    $filename = function_exists( 'pmpropdf_generate_invoice_name' )
+        ? (string) pmpropdf_generate_invoice_name( $order->code )
+        : $order->code . '.pdf';
+
+    // basename() because the filename comes from another plugin and is not
+    // trusted to stay inside the invoice directory.
+    $filepath = $dir . basename( $filename );
 
     if ( file_exists( $filepath ) ) {
         wp_delete_file( $filepath );
+
+        return true;
     }
+
+    return false;
 }
 endif;
 
@@ -155,6 +235,12 @@ add_action( 'admin_notices', function() {
     if ( $status === 'regenerated' ) {
         echo '<div class="notice notice-success is-dismissible"><p>';
         echo 'Invoice for order <strong>' . esc_html( $order_code ) . '</strong> has been regenerated successfully.';
+        echo '</p></div>';
+    } elseif ( $status === 'regenerated_nodelete' ) {
+        echo '<div class="notice notice-warning is-dismissible"><p>';
+        echo 'Regeneration was triggered for order <strong>' . esc_html( $order_code ) . '</strong>, but no previous PDF was found to delete. ';
+        echo 'PMPro PDF Invoices skips an invoice that is already on disk, so if the old file exists somewhere this plugin cannot see, nothing has changed. ';
+        echo 'Check the "PMPro invoice output directory" canary on Tools &rarr; QHTA Health.';
         echo '</p></div>';
     } elseif ( $status === 'no_function' ) {
         echo '<div class="notice notice-error is-dismissible"><p>';
@@ -230,53 +316,99 @@ function qhta_regenerate_invoice_healthcheck_checks( $checks ) {
 			array(
 				'id'       => 'pmpro-invoice-template',
 				'label'    => __( 'PMPro invoice template override', 'qhta-pmpro-invoice-extensions' ),
-				'why'      => __( 'Template edits live at uploads/pmpro-pdf-invoices/invoice.html so they survive plugin updates. If the override goes missing, regenerated invoices silently revert to the stock template with the billing tags that were wrong in the first place.', 'qhta-pmpro-invoice-extensions' ),
+				'why'      => __( 'Template edits live in uploads/ so they survive plugin updates. With no override, regenerated invoices silently revert to the stock template — including the billing tags that were wrong in the first place.', 'qhta-pmpro-invoice-extensions' ),
 				'severity' => 'warning',
 				'test'     => function () {
 					$uploads = wp_upload_dir();
+					$base    = trailingslashit( $uploads['basedir'] );
 
-					return qhta_healthcheck_assert_file(
-						trailingslashit( $uploads['basedir'] ) . 'pmpro-pdf-invoices/invoice.html',
-						__( 'PMPro invoice template override', 'qhta-pmpro-invoice-extensions' )
+					// Search, do not assume. This canary has now been wrong twice
+					// about where the template lives — first on the filename
+					// (invoice.html, when the deployed override is order.html),
+					// then on the directory (pmpro-pdf-invoices, when it is
+					// actually pmpro-invoice-templates). Both times it reported a
+					// missing template that was sitting right there, which sends
+					// somebody hunting for a problem they do not have.
+					//
+					// The honest thing for a canary that cannot know the layout
+					// is to look in the plausible places and report what it
+					// found, naming the directory so the answer is checkable.
+					$dirs = array(
+						'pmpro-invoice-templates',
+						'pmpro-pdf-invoices',
+						'pmpro-invoices',
+					);
+
+					/**
+					 * Filters the directories searched for a PMPro invoice template override.
+					 *
+					 * @param string[] $dirs Directory names, relative to uploads/.
+					 */
+					$dirs = (array) apply_filters( 'qhta_pmpro_invoice_template_dirs', $dirs );
+
+					foreach ( $dirs as $dir ) {
+						$path  = $base . trim( $dir, '/' ) . '/';
+						$found = is_dir( $path ) ? glob( $path . '*.html' ) : array();
+
+						if ( $found ) {
+							return qhta_healthcheck_pass(
+								sprintf(
+									/* translators: 1: comma-separated file names, 2: directory. */
+									__( '%1$s in %2$s', 'qhta-pmpro-invoice-extensions' ),
+									implode( ', ', array_map( 'basename', $found ) ),
+									qhta_healthcheck_relative_path( $path )
+								)
+							);
+						}
+					}
+
+					return qhta_healthcheck_fail(
+						sprintf(
+							/* translators: %s: comma-separated directory names. */
+							__( 'No .html template found under uploads/ in any of: %s — the stock template is in use.', 'qhta-pmpro-invoice-extensions' ),
+							implode( ', ', $dirs )
+						)
 					);
 				},
 			),
 			array(
 				'id'       => 'pmpro-invoice-dir',
 				'label'    => __( 'PMPro invoice output directory', 'qhta-pmpro-invoice-extensions' ),
-				'why'      => __( 'Where the PDF plugin writes. The fallback delete path in this plugin guesses uploads/pmpro-invoices/ — if the real directory is elsewhere and the helper functions are missing, the old file survives and "regenerate" quietly does nothing.', 'qhta-pmpro-invoice-extensions' ),
+				'why'      => __( 'Where the PDF plugin writes, and where this plugin must delete from before regenerating. If it cannot be resolved, the old file survives — and because PDF Invoices skips an invoice already on disk, "Regenerate Invoice" reports success while doing nothing.', 'qhta-pmpro-invoice-extensions' ),
 				'severity' => 'warning',
 				'test'     => function () {
+					$dir = qhta_pmpro_invoice_dir();
+
+					if ( '' === $dir ) {
+						return qhta_healthcheck_fail( __( 'No invoice directory could be resolved — neither from PDF Invoices nor at uploads/pmpro-invoices/. Regeneration cannot delete the old file, so it will silently do nothing.', 'qhta-pmpro-invoice-extensions' ) );
+					}
+
+					// Report the URL trap even when the fallback saved us. It is
+					// the reason this canary exists, and somebody reading a green
+					// line should still know the upstream helper is unusable
+					// here — otherwise the next person to write code against it
+					// walks into the same hole.
+					$note = '';
+
 					if ( function_exists( 'pmpropdf_get_invoice_directory_or_url' ) ) {
-						$dir = (string) pmpropdf_get_invoice_directory_or_url( 'path' );
+						$reported = (string) pmpropdf_get_invoice_directory_or_url( 'path' );
 
-						if ( $dir && is_dir( $dir ) ) {
-							return qhta_healthcheck_pass( qhta_healthcheck_relative_path( $dir ) );
+						if ( '' !== $reported && false !== strpos( $reported, '://' ) ) {
+							$note = ' ' . __( '(PDF Invoices returns a URL rather than a path, so the uploads fallback is being used — do not build file paths from that helper.)', 'qhta-pmpro-invoice-extensions' );
 						}
-
-						return qhta_healthcheck_fail(
-							sprintf(
-								/* translators: %s: path. */
-								__( 'PDF Invoices reports its directory as %s, which does not exist.', 'qhta-pmpro-invoice-extensions' ),
-								$dir ? qhta_healthcheck_relative_path( $dir ) : __( '(empty)', 'qhta-pmpro-invoice-extensions' )
-							)
-						);
 					}
 
-					$uploads  = wp_upload_dir();
-					$fallback = trailingslashit( $uploads['basedir'] ) . 'pmpro-invoices/';
+					$count = count( (array) glob( $dir . '*.pdf' ) );
 
-					if ( is_dir( $fallback ) ) {
-						return qhta_healthcheck_pass(
-							sprintf(
-								/* translators: %s: path. */
-								__( 'Helper missing; the guessed fallback %s does exist.', 'qhta-pmpro-invoice-extensions' ),
-								qhta_healthcheck_relative_path( $fallback )
-							)
-						);
-					}
-
-					return qhta_healthcheck_fail( __( 'Neither the PDF Invoices helper nor the guessed fallback directory is available — regeneration cannot delete the old file.', 'qhta-pmpro-invoice-extensions' ) );
+					return qhta_healthcheck_pass(
+						sprintf(
+							/* translators: 1: path, 2: number of PDFs, 3: optional note. */
+							__( '%1$s — %2$d invoice PDFs%3$s', 'qhta-pmpro-invoice-extensions' ),
+							qhta_healthcheck_relative_path( $dir ),
+							$count,
+							$note
+						)
+					);
 				},
 			),
 		)
